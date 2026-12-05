@@ -59,3 +59,7 @@ MIT License.
 * 2024-04-07	Ver 1.11
 	* Delphi 11 CE (Win32/Win64) に対応した.  
 
+* 2026-12-05	Ver 1.12
+	* データチェックを強化.
+	* Delphi 13 CE に対応した.  
+	* SPDX Identifier を追加.

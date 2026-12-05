@@ -1,6 +1,9 @@
+(* SPDX-License-Identifier: MIT *)
+(* SPDX-FileCopyrightText: 1997-2026 YOSHIDA, Masahiro. *)
+
 (***********************************************************************
  *  MAG Image classes
- *              Copyright (c)1997-2024 YOSHIDA, Masahiro.
+ *              Copyright (c)1997-2026 YOSHIDA, Masahiro.
  *              https://github.com/masyos/magimage
  *
  *  1997-01-13  first.(Delphi 2 and Uncomress only)
@@ -11,27 +14,17 @@
  *  2012-07-13  Mag.pas + MagType.pas => MagImage.pas
  *  2015-03-26  Build confirmation in Delphi XE2.
  *  2024-04-07  Build confirmation in Delphi 11 CE.
+ *  2026-12-05  Strengthen data checks.
  *--------------------------------------------------------------------*
  *  classes
  ***********************************************************************)
 
 unit MagImage;
 
-{$IFDEF DCC}
-  {$IFDEF VER350}
-    // AnsiStrings: In Delphi 11(VER350), StrEnd warns, so I added it.
-    {$DEFINE MAG_USE_ANSISTRINGS}
-  {$ENDIF}
-{$ENDIF}
-
 interface
 
 uses
-  Windows, SysUtils, Classes, Graphics
-{$IFDEF MAG_USE_ANSISTRINGS}
-    , AnsiStrings
-{$ENDIF}
-  ;
+  Windows, SysUtils, Classes, Graphics;
 
 
 (*--------------------------------------------------------------------*)
@@ -224,6 +217,7 @@ type
   PByteArray = ^TByteArray;
   TByteArray = array [0..MaxInt-1] of Byte;
 
+
 const
   MagCommentDefault :AnsiString = 'mas''s TMAGImage Ver 1.10';
   MagUserDefault    :array [0..19] of AnsiChar = '>??<';
@@ -237,6 +231,19 @@ end ;
 procedure MagInvaild(msg: String);
 begin
   raise EInvalidMagOperation.Create('MAG invaild operation:' + msg);
+end;
+
+function StrNEnd(p: PAnsiChar; Size: Cardinal): PAnsiChar; inline;
+begin
+  Result := nil;
+  while (Size > 0) do begin
+    if (p^ = #0) then begin
+      Result := p;
+      Break;
+    end;
+    Inc(p);
+    Dec(Size);
+  end;
 end;
 
 
@@ -254,8 +261,7 @@ begin
   GetMem(p, SizeOf(TPaletteEntry) * Num);
   GetPaletteEntries(hp, 0, Num, p^);
   p2 := p;
-  for i := 0 to Num-1 do
-  begin
+  for i := 0 to Num-1 do begin
     pal^.Green := p2^.peGreen;
     pal^.Red := p2^.peRed;
     pal^.Blue := p2^.peBlue;
@@ -293,8 +299,7 @@ begin
   GetMem(p, SizeOf(TLogPalette) + SizeOf(TPaletteEntry) * Num);
   p^.palVersion := $0300;
   p^.palNumEntries := Num;
-  for i := 0 to Num-1 do
-  begin
+  for i := 0 to Num-1 do begin
     p^.palPalEntry[i].peRed   := pal^.Red;
     p^.palPalEntry[i].peGreen := pal^.Green;
     p^.palPalEntry[i].peBlue  := pal^.Blue;
@@ -307,12 +312,16 @@ end;
 
 (*--------------------------------------------------------------------*)
 //##MagReadHeader
-function MagGetHeader(data: POINTER; var id: TMagID; var comment: AnsiString): PMagHeader;
+function MagGetHeader(data: POINTER; size: cardinal; var id: TMagID; var comment: AnsiString): PMagHeader;
 var
   ch, tmp : PAnsiChar;
   i : Integer;
+  cnt: Cardinal;
 begin
   Result := nil;
+  // check: min size.
+  if size <= (SizeOf(TMagID) + SizeOf(TMagHeader)) then
+    Exit;
 
   Move(data^, id, SizeOf(TMagID));
   if CompareMem(@id.ID, @MagID, 8) = FALSE then
@@ -322,16 +331,49 @@ begin
 
   i := 0;
   tmp := ch;
-  while tmp^ <> MagCommentEnd do
-  begin
+  cnt := size - (SizeOf(TMagID) + SizeOf(TMagHeader));
+  while (tmp^ <> MagCommentEnd) do begin
     Inc(tmp);
     Inc(i);
+    Dec(cnt);
+    // check: data size.
+    if cnt <= 0 then Exit;
   end;
+
   SetLength(comment, i);
   Move(ch^, comment[1], i);
   ch := tmp;
   Inc(ch);
+
+  // check: TMagHeader.Head = #0.
+  if ch^ <> #0 then Exit;
+
   Result := PMagHeader(ch);
+end;
+
+function MagCheckHader(Data: Pointer; Size: cardinal; Hdr: PMagHeader): boolean;
+var
+  diff: cardinal;
+begin
+  Result := false;
+  if (Data = nil)
+      or (Size <= SizeOf(TMagID) + SizeOf(TMagHeader))
+      or (Hdr = nil) then
+    Exit;
+  if (PByte(Hdr) <= PByte(Data)) then Exit;
+
+  diff := PByte(Hdr) - PByte(Data);
+  if (diff = 0) or (diff >= Size) then Exit;
+  diff := Size - diff;
+
+  if Hdr^.Head <> 0 then Exit;
+  if Hdr^.FlagAOfs >= diff then Exit;
+  if Hdr^.FlagBOfs >= diff then Exit;
+  if Hdr^.PixelOfs >= diff then Exit;
+  if Hdr^.FlagBSize >= diff then Exit;
+  if Hdr^.PixelSize >= diff then Exit;
+
+  Result := true;
 end;
 
 (*--------------------------------------------------------------------*)
@@ -525,8 +567,7 @@ end;
 
 function TMAGImage.GetBitmap: TBitmap;
 begin
-  if FBitmap = nil then
-  begin
+  if FBitmap = nil then begin
     NewBitmap;
     if FImage.FData <> nil then
       Uncompress;
@@ -633,18 +674,15 @@ end;
 (*--------------------------------------------------------------------*)
 procedure TMAGImage.AssignTo(Dest: TPersistent);
 begin
-  if (Dest is TGraphic) then
-  begin
+  if (Dest is TGraphic) then begin
     Dest.Assign(Bitmap);
-  end
-  else
+  end else
     inherited AssignTo(Dest);
 end;
 
 procedure TMAGImage.Assign(Source: TPersistent);
 begin
-  if (Source is TMAGImage) then
-  begin
+  if (Source is TMAGImage) then begin
     FImage.Release;
     FImage := TMAGImage(Source).FImage;
     FImage.Reference;
@@ -659,17 +697,14 @@ begin
     if TMAGImage(Source).FPalette <> 0 then
       FPalette := CopyPalette(TMAGImage(Source).FPalette);
 
-    if TMAGImage(Source).FBitmap <> nil then
-    begin
+    if TMAGImage(Source).FBitmap <> nil then begin
       (* Has Bitmap *)
       NewBitmap;
       FBitmap.Assign( TMAGImage(Source).FBitmap );
     end;
     PaletteModified := TRUE;
     Changed(Self);
-  end
-  else if Source is TGraphic then
-  begin
+  end else if Source is TGraphic then begin
     (* Bitmap *)
     NewImage;
     NewBitmap;
@@ -684,16 +719,14 @@ begin
     end;
     PaletteModified := TRUE;
     Changed(Self);
-  end
-  else
+  end else
     inherited Assign(Source);
 end;
 
 (*--------------------------------------------------------------------*)
 procedure TMAGImage.FreePalette;
 begin
-  if FPalette <> 0 then
-  begin
+  if FPalette <> 0 then begin
     DeleteObject(FPalette);
     FPalette := 0;
   end;
@@ -719,8 +752,7 @@ begin
   FImage := TMAGData.Create;
   FImage.Reference;
 
-  with FImage do
-  begin
+  with FImage do begin
     FillChar(FID, SizeOf(FID), $20);
     Move(MagID, FID.ID, SizeOf(FID.ID));
     Move(MagMachine, FID.Machine, SizeOf(FID.Machine));
@@ -747,17 +779,23 @@ begin
   NewImage;
   FreePalette;
   NewBitmap;
-  with FImage do
-  begin
+  if Size <= (SizeOf(TMagID) + SizeOf(TMagHeader)) then
+    MagError( 'is not MAG.' ) ;
+
+
+  with FImage do begin
     FData.Free ;
     FData := TMemoryStream.Create ;
     FData.Size := Size;
     Stream.ReadBuffer(FData.Memory^, Size);
 
     (* header + size *)
-    p := PAnsiChar( MagGetHeader(FData.Memory, FID, FComment) );
+    p := PAnsiChar( MagGetHeader(FData.Memory, FData.Size, FID, FComment) );
     if p = nil then
       MagError( 'is not MAG.' ) ;
+    if not MagCheckHader(FData.Memory, FData.Size, PMagHeader(p)) then
+      MagError( 'broken MAG data.' ) ;
+
     Move(p^, FHeader, SizeOf(TMagHeader));
 
     SetLength(FUser, 18);
@@ -768,13 +806,10 @@ begin
     FWidth := MagImageWidth(FHeader);
     FHeight := MagImageHeight(FHeader);
 
-    if (ms256Colors in FHeader.ScreenMode) then
-    begin
+    if (ms256Colors in FHeader.ScreenMode) then begin
       FPixelFormat := mpf8Bit;
       FLeft := FLeft and (not 3);
-    end
-    else
-    begin
+    end else begin
       FPixelFormat := mpf4Bit;
       FLeft := FLeft and (not 7);
     end;
@@ -796,8 +831,7 @@ begin
   FreePalette;
 
   p := FImage.FData.Memory;
-  while p^ <> #$00 do
-  begin
+  while p^ <> #$00 do begin
     Inc(p);
   end;
   Inc(p, SizeOf(TMagHeader));
@@ -818,13 +852,10 @@ var
   var
     p: PWORD;
   begin
-    if flag = 0 then 
-    begin
+    if flag = 0 then begin
       pPic^ := pP^;
       Inc(pP);
-    end
-    else
-    begin
+    end else begin
       p := Lines[ y - MagBTableY[flag] ];//^[ y - MagBTableY[flag] ];
       Inc(p, xx - MagBTableXW[flag] );
       pPic^ := p^;
@@ -832,7 +863,7 @@ var
   end;
 
 var
-  pA, pB  : PByte;
+  pA, pB : PByte;
   Mask  : Byte;
   Buff  : PByteArray;
   x, w  : Integer;
@@ -848,11 +879,9 @@ begin
   FBitmap.Palette := CopyPalette(FPalette);
 
   (* init *)
-{$IFDEF MAG_USE_ANSISTRINGS}
-  pA := PByte( AnsiStrings.StrEnd( PAnsiChar(FImage.FData.Memory) ) );
-{$ELSE}
-  pA := PByte( StrEnd( PAnsiChar(FImage.FData.Memory) ) );
-{$ENDIF}
+  pB := PByte(FImage.FData.Memory);
+  pA := PByte( StrNEnd( PAnsiChar(pB), FImage.FData.Size ) );
+
   pB := pA;
   pP := PWORD(pA);
   Inc(pA, FImage.FHeader.FlagAOfs );
@@ -870,27 +899,22 @@ begin
       (* アクセス速度を上げるため、あらかじめラインの先頭アドレスを設定 *)
       (*  ScanLine 呼び出しごとにラインの先頭アドレスが変わるのも回避する *)
       pPic := FBitmap.ScanLine[FImage.FHeight-1];
-      for y := FImage.FHeight-1 downto 0 do
-      begin
+      for y := FImage.FHeight-1 downto 0 do begin
         Lines[y] := pPic;//Lines^[y] := pPic;
         Inc(pPic, w*2);
       end;
 
       (* pixel *)
-      for y := 0 to FImage.FHeight-1 do
-      begin
+      for y := 0 to FImage.FHeight-1 do begin
         pPic := Lines[y];//^[y];
-        for x := 0 to w-1 do
-        begin
-          if (pA^ and Mask)<>0 then
-          begin
+        for x := 0 to w-1 do begin
+          if (pA^ and Mask)<>0 then begin
             Buff^[x] := Buff^[x] xor pB^;
             Inc(pB) ;
           end ;
 
           Mask := Mask shr 1;
-          if Mask = $00 then
-          begin
+          if Mask = $00 then begin
             Mask := $80 ;
             Inc(pA) ;
           end ;
@@ -924,17 +948,14 @@ var
   begin
     (* 真上のフラグと同じのほうが圧縮率がよい *)
     Result := upper;
-    if (Result <> 0) and ((y - MagBTableY[Result]) >= 0) and ((x - MagBTableXW[Result]) >= 0) then
-    begin
+    if (Result <> 0) and ((y - MagBTableY[Result]) >= 0) and ((x - MagBTableXW[Result]) >= 0) then begin
       p := Lines[ y - MagBTableY[Result] ];
       Inc(p, x - MagBTableXW[Result] );
       if pPic^ = p^ then  Exit;
     end;
 
-    for Result := 1 to 15 do
-    begin
-      if ((y - MagBTableY[Result]) >= 0) and ((x - MagBTableXW[Result]) >= 0) then
-      begin
+    for Result := 1 to 15 do begin
+      if ((y - MagBTableY[Result]) >= 0) and ((x - MagBTableXW[Result]) >= 0) then begin
         p := Lines[ y - MagBTableY[Result] ];
         Inc(p, x - MagBTableXW[Result] );
         if pPic^ = p^ then  Exit;
@@ -961,18 +982,15 @@ begin
       (* アクセス速度を上げるため、あらかじめラインの先頭アドレスを設定 *)
       (*  ScanLine 呼び出しごとにラインの先頭アドレスが変わるのも回避する *)
       pPic := FBitmap.ScanLine[FBitmap.Height-1];
-      for y := FBitmap.Height-1 downto 0 do
-      begin
+      for y := FBitmap.Height-1 downto 0 do begin
         Lines[y] := pPic;
         Inc(pPic, w*2);
       end;
 
       (* pixel *)
-      for y := 0 to FBitmap.Height-1 do
-      begin
+      for y := 0 to FBitmap.Height-1 do begin
         pPic := Lines[y];
-        for x := 0 to w-1 do
-        begin
+        for x := 0 to w-1 do begin
           bl := SearchPixel(x*2, Buff^[x] shr 4);
           if bl = 0 then    Pixel.WriteBuffer(pPic^, SizeOf(Word));
           Inc(pPic);
@@ -983,15 +1001,13 @@ begin
           (* １ライン上のフラグと xor なのだ *)
           b := Buff^[x] xor ((bl shl 4) or bh);
           Buff^[x] := (bl shl 4) or bh;
-          if b <> $00 then
-          begin
+          if b <> $00 then begin
             FlagA^ := FlagA^ or Mask;
             FlagB.WriteBuffer(b, SizeOf(Byte));
           end;
 
           Mask := Mask shr 1;
-          if Mask = $00 then
-          begin
+          if Mask = $00 then begin
             Mask := $80 ;
             Inc(FlagA);
           end;
@@ -1027,8 +1043,7 @@ begin
   colors := 256;
 
   ASize := ((FBitmap.Width div 4) * FBitmap.Height) div 8;
-  if FPixelFormat = mpf4Bit then
-  begin
+  if FPixelFormat = mpf4Bit then begin
     ASize := ASize div 2;//((FBitmap.Width div 8) * FBitmap.Height) div 8;
     colors := 16;
   end;
